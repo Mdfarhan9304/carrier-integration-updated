@@ -77,8 +77,8 @@ describe('Error Handling', () => {
             await expect(rateProvider.getRates(validRateRequest)).rejects.toThrow(AuthenticationError);
         });
 
-        it('should throw AuthenticationError on 401 during rate request', async () => {
-            // Arrange
+        it('should throw AuthenticationError on 401 during rate request after retry', async () => {
+            // Arrange - token + two 401s (first triggers retry, second fails)
             httpClient.mockResponse('/oauth/token', {
                 status: 200,
                 data: mockTokenResponse,
@@ -87,6 +87,10 @@ describe('Error Handling', () => {
             httpClient.mockResponse('/api/rating', {
                 status: 401,
                 errorMessage: 'Token expired',
+            });
+            httpClient.mockResponse('/api/rating', {
+                status: 401,
+                errorMessage: 'Token still invalid',
             });
 
             // Act & Assert

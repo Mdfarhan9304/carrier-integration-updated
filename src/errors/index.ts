@@ -1,17 +1,12 @@
-/**
- * Error Classes for Carrier Integration System
- * 
- * Structured, meaningful errors for various failure scenarios.
- */
+// Carrier Error Classes
 
-/**
- * Base error class for all carrier-related errors
- */
+// Base carrier error
 export class CarrierError extends Error {
     public readonly code: string;
     public readonly carrier?: string;
     public readonly statusCode?: number;
     public readonly originalError?: Error;
+    public readonly retryable: boolean;
 
     constructor(
         message: string,
@@ -20,6 +15,7 @@ export class CarrierError extends Error {
             carrier?: string;
             statusCode?: number;
             originalError?: Error;
+            retryable?: boolean;
         }
     ) {
         super(message);
@@ -28,8 +24,7 @@ export class CarrierError extends Error {
         this.carrier = options.carrier;
         this.statusCode = options.statusCode;
         this.originalError = options.originalError;
-
-        // Maintains proper stack trace for where error was thrown
+        this.retryable = options.retryable ?? false;
         Error.captureStackTrace(this, this.constructor);
     }
 
@@ -40,13 +35,12 @@ export class CarrierError extends Error {
             code: this.code,
             carrier: this.carrier,
             statusCode: this.statusCode,
+            retryable: this.retryable,
         };
     }
 }
 
-/**
- * Authentication failure (401)
- */
+// Auth failure (401)
 export class AuthenticationError extends CarrierError {
     constructor(message: string, carrier?: string, originalError?: Error) {
         super(message, {
@@ -54,14 +48,13 @@ export class AuthenticationError extends CarrierError {
             carrier,
             statusCode: 401,
             originalError,
+            retryable: false,
         });
         this.name = 'AuthenticationError';
     }
 }
 
-/**
- * Rate limiting error (429)
- */
+// Rate limit (429)
 export class RateLimitError extends CarrierError {
     public readonly retryAfter?: number;
 
@@ -78,15 +71,14 @@ export class RateLimitError extends CarrierError {
             carrier: options.carrier,
             statusCode: 429,
             originalError: options.originalError,
+            retryable: true,
         });
         this.name = 'RateLimitError';
         this.retryAfter = options.retryAfter;
     }
 }
 
-/**
- * Carrier API error (5xx)
- */
+// Server error (5xx)
 export class CarrierApiError extends CarrierError {
     constructor(
         message: string,
@@ -101,14 +93,13 @@ export class CarrierApiError extends CarrierError {
             carrier: options.carrier,
             statusCode: options.statusCode ?? 500,
             originalError: options.originalError,
+            retryable: true,
         });
         this.name = 'CarrierApiError';
     }
 }
 
-/**
- * Input validation error
- */
+// Input validation error
 export class ValidationError extends CarrierError {
     public readonly validationErrors: ValidationErrorDetail[];
 
@@ -121,6 +112,7 @@ export class ValidationError extends CarrierError {
             code: 'VALIDATION_ERROR',
             statusCode: 400,
             originalError,
+            retryable: false,
         });
         this.name = 'ValidationError';
         this.validationErrors = validationErrors;
@@ -140,9 +132,7 @@ export interface ValidationErrorDetail {
     code?: string;
 }
 
-/**
- * Request timeout error
- */
+// Request timeout
 export class TimeoutError extends CarrierError {
     public readonly timeoutMs: number;
 
@@ -159,23 +149,24 @@ export class TimeoutError extends CarrierError {
             carrier: options.carrier,
             statusCode: 408,
             originalError: options.originalError,
+            retryable: true,
         });
         this.name = 'TimeoutError';
         this.timeoutMs = options.timeoutMs;
     }
 }
 
-/**
- * Malformed response from carrier
- */
+// Bad response format
 export class MalformedResponseError extends CarrierError {
     public readonly responseBody?: string;
+    public readonly validationErrors?: ValidationErrorDetail[];
 
     constructor(
         message: string,
         options: {
             carrier?: string;
             responseBody?: string;
+            validationErrors?: ValidationErrorDetail[];
             originalError?: Error;
         } = {}
     ) {
@@ -184,21 +175,22 @@ export class MalformedResponseError extends CarrierError {
             carrier: options.carrier,
             statusCode: 502,
             originalError: options.originalError,
+            retryable: false,
         });
         this.name = 'MalformedResponseError';
         this.responseBody = options.responseBody;
+        this.validationErrors = options.validationErrors;
     }
 }
 
-/**
- * Carrier not found in registry
- */
+// Carrier not found
 export class CarrierNotFoundError extends CarrierError {
     constructor(carrierName: string) {
         super(`Carrier '${carrierName}' is not registered`, {
             code: 'CARRIER_NOT_FOUND',
             carrier: carrierName,
             statusCode: 404,
+            retryable: false,
         });
         this.name = 'CarrierNotFoundError';
     }

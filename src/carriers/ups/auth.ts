@@ -1,15 +1,11 @@
-/**
- * UPS Authentication Service
- * 
- * Implements OAuth 2.0 Client Credentials flow for UPS API.
- * Handles token acquisition, caching, and automatic refresh.
- */
+// UPS OAuth 2.0 Auth Service
 
 import { AuthProvider, HttpClient } from '../interfaces';
 import { AuthToken } from '../../domain/models';
 import { TokenCache } from '../../auth/token-cache';
 import { AuthenticationError } from '../../errors';
 import { UPSTokenResponse } from './types';
+import { upsTokenResponseSchema } from './schemas';
 
 export interface UPSAuthConfig {
     clientId: string;
@@ -18,9 +14,6 @@ export interface UPSAuthConfig {
     refreshBufferSeconds?: number;
 }
 
-/**
- * UPS OAuth 2.0 authentication service
- */
 export class UPSAuthService implements AuthProvider {
     private readonly tokenCache: TokenCache;
     private readonly config: UPSAuthConfig;
@@ -34,16 +27,9 @@ export class UPSAuthService implements AuthProvider {
         });
     }
 
-    /** Get a valid access token (from cache or fresh) */
+    // Get token (concurrency-safe)
     async getToken(): Promise<AuthToken> {
-        const cachedToken = this.tokenCache.get();
-        if (cachedToken) {
-            return cachedToken;
-        }
-
-        const token = await this.fetchToken();
-        this.tokenCache.set(token);
-        return token;
+        return this.tokenCache.getOrRefresh(() => this.fetchToken());
     }
 
     invalidateToken(): void {
@@ -60,7 +46,7 @@ export class UPSAuthService implements AuthProvider {
                 `${this.config.clientId}:${this.config.clientSecret}`
             ).toString('base64');
 
-            const response = await this.httpClient.request<UPSTokenResponse>({
+            const response = await this.httpClient.request<unknown>({
                 method: 'POST',
                 url: this.config.tokenUrl,
                 headers: {
@@ -70,15 +56,13 @@ export class UPSAuthService implements AuthProvider {
                 body: 'grant_type=client_credentials',
             });
 
-            const data = response.data;
+            const parseResult = upsTokenResponseSchema.safeParse(response.data);
 
-            if (!data.access_token || !data.expires_in) {
-                throw new AuthenticationError(
-                    'Invalid token response from UPS',
-                    'UPS'
-                );
+            if (!parseResult.success) {
+                throw new AuthenticationError('Invalid token response', 'UPS');
             }
 
+            const data = parseResult.data;
             const expiresAt = new Date(Date.now() + data.expires_in * 1000);
 
             return {
@@ -89,11 +73,9 @@ export class UPSAuthService implements AuthProvider {
                 scope: data.scope,
             };
         } catch (error) {
-            if (error instanceof AuthenticationError) {
-                throw error;
-            }
+            if (error instanceof AuthenticationError) throw error;
             throw new AuthenticationError(
-                `Failed to authenticate with UPS: ${(error as Error).message}`,
+                `UPS auth failed: ${(error as Error).message}`,
                 'UPS',
                 error as Error
             );

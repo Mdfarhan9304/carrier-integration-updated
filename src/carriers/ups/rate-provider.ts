@@ -1,14 +1,12 @@
-/**
- * UPS Rate Provider
- * Implements rate shopping against UPS Rating API.
- */
+// UPS Rate Provider
 
 import { RateProvider, HttpClient } from '../interfaces';
 import { RateRequest, RateQuote } from '../../domain/models';
 import { rateRequestSchema } from '../../domain/schemas';
 import { UPSAuthService, UPSAuthConfig } from './auth';
 import { transformToUPSRequest, transformFromUPSResponse } from './transformer';
-import { UPSRateResponse, UPSErrorResponse } from './types';
+import { UPSRateResponse } from './types';
+import { upsRateResponseSchema, upsErrorResponseSchema } from './schemas';
 import {
     ValidationError,
     MalformedResponseError,
@@ -20,15 +18,10 @@ import {
 import { ZodError } from 'zod';
 
 export interface UPSRateProviderConfig extends UPSAuthConfig {
-    /** UPS API base URL */
     baseUrl: string;
-    /** Request timeout in ms (default: 30000) */
     timeoutMs?: number;
 }
 
-/**
- * UPS Rating API implementation
- */
 export class UPSRateProvider implements RateProvider {
     private readonly config: UPSRateProviderConfig;
     private readonly httpClient: HttpClient;
@@ -48,13 +41,24 @@ export class UPSRateProvider implements RateProvider {
         );
     }
 
-    /** Get shipping rates from UPS */
+    // Get rates (retry on 401)
     async getRates(request: RateRequest): Promise<RateQuote[]> {
         this.validateRequest(request);
-        const token = await this.authService.getToken();
         const upsRequest = transformToUPSRequest(request);
-        const response = await this.callRatingAPI(upsRequest, token.accessToken);
-        return transformFromUPSResponse(response);
+
+        try {
+            const token = await this.authService.getToken();
+            const response = await this.callRatingAPI(upsRequest, token.accessToken);
+            return transformFromUPSResponse(response);
+        } catch (error) {
+            if (error instanceof AuthenticationError) {
+                this.authService.invalidateToken();
+                const freshToken = await this.authService.getToken();
+                const response = await this.callRatingAPI(upsRequest, freshToken.accessToken);
+                return transformFromUPSResponse(response);
+            }
+            throw error;
+        }
     }
 
     getAuthService(): UPSAuthService {
@@ -84,7 +88,7 @@ export class UPSRateProvider implements RateProvider {
         const url = `${this.config.baseUrl}/api/rating/v1/Shop`;
 
         try {
-            const response = await this.httpClient.request<UPSRateResponse>({
+            const response = await this.httpClient.request<unknown>({
                 method: 'POST',
                 url,
                 headers: {
@@ -98,39 +102,59 @@ export class UPSRateProvider implements RateProvider {
                 timeoutMs: this.config.timeoutMs || 30000,
             });
 
-            if (!response.data?.RateResponse?.RatedShipment) {
+            const parsedResponse = upsRateResponseSchema.safeParse(response.data);
+
+            if (!parsedResponse.success) {
+                const parsedError = upsErrorResponseSchema.safeParse(response.data);
+                if (parsedError.success) {
+                    const firstError = parsedError.data.response.errors[0];
+                    const errorMessage = `${firstError.code}: ${firstError.message}`;
+
+                    if (response.status === 400) {
+                        throw new ValidationError(errorMessage, [{
+                            code: firstError.code,
+                            message: firstError.message,
+                            field: 'UPS API'
+                        }]);
+                    }
+                    throw new CarrierApiError(errorMessage, { carrier: 'UPS' });
+                }
+
+                const validationErrors = parsedResponse.error.errors.map(e => ({
+                    field: e.path.join('.'),
+                    message: e.message,
+                    code: e.code
+                }));
+
                 throw new MalformedResponseError(
-                    'Invalid UPS rating response structure',
+                    'Invalid response structure',
+                    { carrier: 'UPS', validationErrors }
+                );
+            }
+
+            if (!parsedResponse.data.RateResponse?.RatedShipment) {
+                throw new MalformedResponseError(
+                    'Missing RatedShipment',
                     { carrier: 'UPS' }
                 );
             }
 
-            return response.data;
+            return parsedResponse.data;
         } catch (error: any) {
-            if (error.data?.response?.errors) {
-                const upsError = error.data as UPSErrorResponse;
-                const firstError = upsError.response.errors[0];
-                const errorMessage = `${firstError.code}: ${firstError.message}`;
+            if (error instanceof ZodError) {
+                const validationErrors = error.errors.map(e => ({
+                    field: e.path.join('.'),
+                    message: e.message,
+                    code: e.code
+                }));
 
-                if (error.status === 401 || error.status === 403) {
-                    throw new AuthenticationError(errorMessage, 'UPS', error);
-                }
-
-                if (error.status === 429) {
-                    throw new RateLimitError(errorMessage, { carrier: 'UPS', originalError: error });
-                }
-
-                if (error.status >= 400 && error.status < 500) {
-                    throw new ValidationError(errorMessage, [{
-                        code: firstError.code,
-                        message: firstError.message,
-                        field: 'UPS API'
-                    }]);
-                }
+                throw new MalformedResponseError(
+                    'Invalid response structure',
+                    { carrier: 'UPS', validationErrors }
+                );
             }
 
-            if (
-                error instanceof ValidationError ||
+            if (error instanceof ValidationError ||
                 error instanceof MalformedResponseError ||
                 error instanceof AuthenticationError ||
                 error instanceof RateLimitError ||
@@ -140,11 +164,18 @@ export class UPSRateProvider implements RateProvider {
                 throw error;
             }
 
+            if (error.status === 401 || error.status === 403) {
+                throw new AuthenticationError('Unauthorized', 'UPS', error);
+            }
+
+            if (error.status === 429) {
+                throw new RateLimitError('Rate limit exceeded', { carrier: 'UPS', originalError: error });
+            }
+
             throw new CarrierApiError(
-                `UPS Rating API error: ${(error as Error).message}`,
+                `UPS API error: ${(error as Error).message}`,
                 { carrier: 'UPS', originalError: error as Error }
             );
         }
     }
 }
-
